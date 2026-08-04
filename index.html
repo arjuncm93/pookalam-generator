@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d0b10">
+<title>Pookalam Generator — draw one wedge, bloom a whole flower</title>
+<style>
+  :root{
+    --bg:#0d0b10; --panel:#16131c; --panel2:#1f1a29; --line:#302a3c;
+    --ink:#f3ecff; --dim:#9c92ad; --accent:#ffb703;
+  }
+  *{box-sizing:border-box}
+  html{height:100%}
+  body{
+    margin:0; height:100dvh; overflow:hidden;
+    display:flex; flex-direction:column;
+    background:radial-gradient(900px 600px at 50% -20%,#241c2e,var(--bg));
+    color:var(--ink); font:14px/1.4 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    -webkit-font-smoothing:antialiased; -webkit-tap-highlight-color:transparent;
+    overscroll-behavior:none;
+    padding:0 12px env(safe-area-inset-bottom);
+  }
+  button{user-select:none;-webkit-user-select:none;touch-action:manipulation}
+
+  .wrap{
+    flex:1; min-height:0; width:100%; max-width:560px; margin:0 auto;
+    display:flex; flex-direction:column; gap:6px;
+  }
+
+  h1{
+    margin:0; padding:10px 2px 2px; font-size:15px; font-weight:650; letter-spacing:.2px;
+    display:flex; align-items:baseline; gap:8px; flex:none;
+  }
+  h1 span{background:linear-gradient(90deg,var(--accent),#f72585);-webkit-background-clip:text;background-clip:text;color:transparent}
+  h1 em{font-style:normal;font-size:11px;font-weight:400;color:var(--dim);margin-left:auto}
+
+  /* the two halves: equal shares of whatever height is left over */
+  .halves{flex:1 1 0;min-height:0;display:flex;flex-direction:column;gap:8px}
+  .pane{
+    flex:1 1 0; min-height:0; position:relative;
+    display:flex; align-items:center; justify-content:center;
+    border:1px solid var(--line); border-radius:14px; overflow:hidden;
+    background:linear-gradient(180deg,var(--panel),#13111a);
+  }
+  canvas{display:block;touch-action:none}
+  #wedge{cursor:crosshair}
+
+  .tag{
+    position:absolute; left:10px; top:8px; z-index:2; pointer-events:none;
+    font-size:10px; letter-spacing:.14em; text-transform:uppercase; color:#8a8098;
+  }
+  .tag b{color:var(--accent);font-weight:600}
+
+  /* toolbar */
+  .bar{flex:none;display:flex;flex-direction:column;gap:6px;padding:2px 0 10px}
+  .row{display:flex;gap:6px}
+  .row>button{flex:1 1 0;min-width:0}
+  button{
+    font:inherit; font-size:13.5px; color:var(--ink); background:var(--panel2);
+    border:1px solid var(--line); border-radius:10px; padding:11px 6px; cursor:pointer;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  button:hover{border-color:#4a4060;background:#271f33}
+  button.on{background:linear-gradient(180deg,#3a2c14,#2a2010);border-color:var(--accent);color:#ffd88a}
+  #save{background:linear-gradient(180deg,#3d1030,#2a0b22);border-color:#7a2258;color:#ffd6ec}
+  #save:hover{border-color:#f72585}
+
+  /* wider screens: the two halves sit side by side, toolbar underneath */
+  @media (min-width:900px) and (min-aspect-ratio:1/1){
+    .wrap{max-width:1080px}
+    .halves{flex-direction:row;gap:10px}
+    .bar{flex-direction:row;justify-content:center}
+    .bar .row{flex:0 1 300px}
+  }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <h1>Pookalam <span>Generator</span> <em id="meta"></em></h1>
+
+  <div class="halves">
+    <div class="pane" id="paneArt">
+      <span class="tag">Your pookalam</span>
+      <canvas id="art"></canvas>
+    </div>
+
+    <div class="pane" id="paneWedge">
+      <span class="tag">Draw one wedge — repeats <b>8×</b>, mirrored</span>
+      <canvas id="wedge"></canvas>
+    </div>
+  </div>
+
+  <div class="bar">
+    <div class="row" id="tools">
+      <button data-tool="pen" class="on">Pen</button>
+      <button data-tool="line">Line</button>
+      <button data-tool="ring">Ring</button>
+    </div>
+    <div class="row">
+      <button id="undo">Undo</button>
+      <button id="clear">Clear</button>
+      <button id="recolour">Recolour</button>
+      <button id="save">Save PNG</button>
+    </div>
+  </div>
+</div>
+
+<script>
+
+/* ══════════════════════════════════════════════════════════════════
+   Pookalam Generator
+   ── draw strokes in one wedge, fold them radially N times,
+      flood-fill every enclosed region, then pack each region with
+      procedurally grown flower petals oriented along its own flow.
+   ══════════════════════════════════════════════════════════════════ */
+
+const TAU = Math.PI * 2;
+const A0  = -Math.PI / 2;          // base wedge starts at 12 o'clock
+
+/* ---------- palettes ----------
+   Read rim → centre: entry 0 always lands on the outermost band, the way a
+   real pookalam is finished with a marigold rim. They alternate light / dark
+   so neighbouring bands never mush into each other.                        */
+const PALETTES = {
+  'Onam floor'   : ['#F5C81E','#C1121F','#EA8FA9','#6B0A28','#F5EBD6','#4A0A2A','#EE7A10','#CE1B1B'],
+  'Onam marigold': ['#FFD500','#6A040F','#FFF6D6','#E63946','#2A9D8F','#8E2A5B','#FF8500','#FFB703'],
+  'Temple red'   : ['#E01A1A','#3A0F18','#FFF3E0','#9D0208','#FFD166','#5A1626','#FF7B00','#F5A3A3'],
+  'Jewel box'    : ['#F9C74F','#3A0CA3','#FFF7E6','#F72585','#4CC9F0','#7B2CBF','#43AA8B','#F94144'],
+  'Monsoon'      : ['#CAF0F8','#023E8A','#F0FBFF','#0096C7','#90E0EF','#0077B6','#B7E4C7','#48CAE4'],
+  'Twilight'     : ['#4CC9F0','#3A0CA3','#FFF0F6','#F72585','#B5179E','#560BAD','#4361EE','#7209B7'],
+  'Earth & husk' : ['#DDA15E','#283618','#FEFAE0','#BC6C25','#F0EAD2','#606C38','#A98467','#6C584C'],
+};
+const LINES = { dark:'#220a12', white:'#fff8ec', gold:'#7a4a00' };
+
+/* ---------- state ---------- */
+const S = {
+  strokes: [], redo: [],
+  n: 8, mirror: true,          // the 8 radial repeats, each mirrored
+  tool: 'pen', width: 0.009,
+  pal: 'Onam floor', shift: 0, petal: 1.0,
+  outline: 'seam', bg: 'floor',
+  tex: true, rosette: true, dots: true, fringe: true,
+};
+let drag = null;
+
+const $ = id => document.getElementById(id);
+
+/* ---------- geometry ---------- */
+const sector = () => TAU / S.n;
+const wedge  = () => S.mirror ? sector() / 2 : sector();
+
+function fold(a){
+  const sec = sector();
+  let t = ((a - A0) % sec + sec) % sec;
+  if (S.mirror && t > sec / 2) t = sec - t;
+  return t;
+}
+
+/** Expand one stored stroke into every drawn instance (unit space, r ≤ 1). */
+function expand(st){
+  if (st.type === 'ring') return [{ circle: st.pts[0].r }];
+  const sec = sector(), out = [], signs = S.mirror ? [1,-1] : [1];
+  for (let k = 0; k < S.n; k++) for (const s of signs) {
+    const seg = st.pts.map(p => {
+      const a = A0 + s * p.a + k * sec;
+      return { x: p.r * Math.cos(a), y: p.r * Math.sin(a) };
+    });
+    if (seg.length === 1) seg.push({ x: seg[0].x + 1e-4, y: seg[0].y });
+    out.push(seg);
+  }
+  return out;
+}
+
+function allStrokes(){ return drag ? S.strokes.concat([drag]) : S.strokes; }
+
+function paintStrokes(ctx, cx, cy, R, color, widthMul = 1){
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = color;
+  for (const st of allStrokes()){
+    ctx.lineWidth = Math.max(1, st.w * R * widthMul);
+    for (const seg of expand(st)){
+      ctx.beginPath();
+      if (seg.circle !== undefined) ctx.arc(cx, cy, seg.circle * R, 0, TAU);
+      else seg.forEach((p,i) => i ? ctx.lineTo(cx + p.x*R, cy + p.y*R)
+                                  : ctx.moveTo(cx + p.x*R, cy + p.y*R));
+      ctx.stroke();
+    }
+  }
+}
+
+/* ══════════════════ the wedge pad ══════════════════
+   The whole bottom half is one fundamental wedge, blown up: flower centre at
+   the left, rim at the right, mirror line straight across the middle. Draw on
+   either side of it and the reflection appears on the other, which is the whole
+   idea in one glance. The fan points sideways because the pane is wide and
+   short — that fits ~30% more radius than pointing it up.
+   PAX is only the on-screen axis; stored angles are measured from the mirror
+   line, so it is independent of A0 and purely cosmetic. */
+const PAX = 0;
+const wcv = $('wedge'), wctx = wcv.getContext('2d');
+let WG = { ax:0, ay:0, R:1, half:0 };
+
+/** Size a canvas to its pane (CSS px for layout, device px for the backing store). */
+function fitPane(cv, square){
+  const pane = cv.parentElement;
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  let w = pane.clientWidth, h = pane.clientHeight;
+  if (square) w = h = Math.min(w, h);
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  cv.width = Math.max(1, Math.round(w*dpr)); cv.height = Math.max(1, Math.round(h*dpr));
+  return { w: cv.width, h: cv.height };
+}
+
+function drawWedge(){
+  const { w, h } = fitPane(wcv, false);
+  const pad  = Math.round(Math.min(w,h)*0.07);
+  const half = sector()/2;                    // displayed half-angle == the folded domain
+  const R    = Math.max(1, Math.min(w - 2*pad, (h - 2*pad)/(2*Math.sin(half))));
+  const ax   = pad, ay = h/2;
+  WG = { ax, ay, R, half };
+
+  const a0 = PAX - half, a1 = PAX + half;
+  const hair = Math.max(1, w/700);
+  wctx.clearRect(0,0,w,h);
+
+  // the lit fan
+  wctx.beginPath(); wctx.moveTo(ax,ay); wctx.arc(ax,ay,R,a0,a1); wctx.closePath();
+  const g = wctx.createLinearGradient(ax, ay, ax + R, ay);
+  g.addColorStop(0,'rgba(255,183,3,.17)'); g.addColorStop(1,'rgba(247,37,133,.08)');
+  wctx.fillStyle = g; wctx.fill();
+
+  // guide arcs, then the two edges, then the mirror line
+  wctx.lineWidth = hair; wctx.strokeStyle = 'rgba(255,255,255,.11)';
+  for (let i=1;i<=5;i++){ wctx.beginPath(); wctx.arc(ax,ay,R*i/5,a0,a1); wctx.stroke(); }
+  wctx.strokeStyle = 'rgba(255,183,3,.45)'; wctx.lineWidth = hair*1.6;
+  wctx.beginPath();
+  wctx.moveTo(ax,ay); wctx.lineTo(ax+Math.cos(a0)*R, ay+Math.sin(a0)*R);
+  wctx.moveTo(ax,ay); wctx.lineTo(ax+Math.cos(a1)*R, ay+Math.sin(a1)*R);
+  wctx.arc(ax,ay,R,a0,a1);
+  wctx.stroke();
+  wctx.save();
+  wctx.setLineDash([hair*5, hair*5]);
+  wctx.strokeStyle = 'rgba(255,255,255,.20)'; wctx.lineWidth = hair;
+  wctx.beginPath(); wctx.moveTo(ax,ay); wctx.lineTo(ax + R, ay); wctx.stroke();
+  wctx.restore();
+
+  // the strokes, plus their reflection
+  wctx.lineCap = wctx.lineJoin = 'round';
+  for (const st of allStrokes()){
+    wctx.lineWidth = Math.max(1.5, st.w * R);
+    wctx.strokeStyle = st.type === 'ring' ? '#7ee8ff' : '#fff3d6';
+    if (st.type === 'ring'){
+      wctx.beginPath(); wctx.arc(ax, ay, st.pts[0].r*R, a0, a1); wctx.stroke();
+      continue;
+    }
+    for (const s of S.mirror ? [1,-1] : [1]){
+      wctx.globalAlpha = s < 0 ? 0.42 : 1;              // the twin reads as a reflection
+      wctx.beginPath();
+      st.pts.forEach((p,i) => {
+        const a = PAX + s*p.a;
+        const x = ax + Math.cos(a)*p.r*R, y = ay + Math.sin(a)*p.r*R;
+        i ? wctx.lineTo(x,y) : wctx.moveTo(x,y);
+      });
+      wctx.stroke();
+    }
+    wctx.globalAlpha = 1;
+  }
+
+  $('meta').textContent = S.strokes.length
+    ? `${S.strokes.length} stroke${S.strokes.length>1?'s':''} · ${S.pal}`
+    : 'draw in the lit fan';
+}
+
+/** pointer → folded polar, clamped to the fan that is actually on screen */
+function toPolar(ev){
+  const b = wcv.getBoundingClientRect();
+  const x = (ev.clientX - b.left)/b.width  * wcv.width  - WG.ax;
+  const y = (ev.clientY - b.top )/b.height * wcv.height - WG.ay;
+  let rel = Math.atan2(y,x) - PAX;                      // 0 == on the mirror line
+  if (rel > Math.PI) rel -= TAU; else if (rel < -Math.PI) rel += TAU;
+  return {
+    r: Math.min(1, Math.hypot(x,y)/WG.R),
+    a: Math.min(Math.abs(rel), WG.half)                 // fold onto the mirror line
+  };
+}
+
+wcv.addEventListener('pointerdown', ev => {
+  ev.preventDefault();
+  if (wcv.setPointerCapture) try { wcv.setPointerCapture(ev.pointerId); } catch(_){}
+  const p = toPolar(ev);
+  if (S.tool === 'ring')      drag = { type:'ring', w:S.width, pts:[p] };
+  else if (S.tool === 'line') drag = { type:'line', w:S.width, pts:[ p.r < 0.06 ? {r:0,a:0} : p, p ] };
+  else                        drag = { type:'pen',  w:S.width, pts:[p] };
+  drawWedge();
+});
+wcv.addEventListener('pointermove', ev => {
+  if (!drag) return;
+  ev.preventDefault();
+  const p = toPolar(ev);
+  if (drag.type === 'ring')      drag.pts[0] = p;
+  else if (drag.type === 'line') drag.pts[1] = p;
+  else {
+    const q = drag.pts[drag.pts.length-1];
+    if (Math.hypot(p.r*Math.cos(p.a)-q.r*Math.cos(q.a), p.r*Math.sin(p.a)-q.r*Math.sin(q.a)) > 0.006)
+      drag.pts.push(p);
+  }
+  drawWedge();
+});
+function endDrag(){
+  if (!drag) return;
+  const ok = drag.type === 'ring' ? drag.pts[0].r > 0.02
+           : drag.type === 'line' ? Math.abs(drag.pts[1].r - drag.pts[0].r) + Math.abs(drag.pts[1].a - drag.pts[0].a) > 0.01
+           : drag.pts.length > 1;
+  if (ok){ S.strokes.push(drag); S.redo.length = 0; }
+  drag = null;
+  drawWedge(); schedule();
+}
+wcv.addEventListener('pointerup', endDrag);
+wcv.addEventListener('pointercancel', endDrag);
+wcv.addEventListener('lostpointercapture', endDrag);
+
+/* ══════════════════ the generator ══════════════════ */
+const acv = $('art'), actx = acv.getContext('2d');
+const off = document.createElement('canvas');       // ink mask
+const art = document.createElement('canvas');       // flower disc
+const scene = document.createElement('canvas');     // floor + disc
+
+function hash2(a,b){
+  let x = (a*374761393 + b*668265263) | 0;
+  x = (x ^ (x >> 13)) * 1274126177 | 0;
+  return ((x ^ (x >> 16)) & 0xffff) / 0xffff;
+}
+const hex2rgb = h => [parseInt(h.slice(1,3),16), parseInt(h.slice(3,5),16), parseInt(h.slice(5,7),16)];
+
+/** A few overlapping ellipses = one little flower head. */
+function flowerHead(ctx, x, y, rad, col, hi, seed){
+  const petals = 6;
+  ctx.fillStyle = col;
+  for (let i=0;i<petals;i++){
+    const a = seed*3.1 + i*TAU/petals;
+    ctx.beginPath();
+    ctx.ellipse(x + Math.cos(a)*rad*0.45, y + Math.sin(a)*rad*0.45, rad*0.62, rad*0.40, a, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = hi;
+  ctx.beginPath(); ctx.arc(x, y, rad*0.30, 0, TAU); ctx.fill();
+}
+
+/** Ink mask → connected flower beds → tolerant clusters. Pure geometry, no colour. */
+function analyse(size){
+  const cx = size/2, cy = size/2, R = size*0.475;
+  const hair = Math.max(1.1, size/700);
+
+  /* 1 ── ink mask: black paths on white */
+  off.width = off.height = size;
+  const octx = off.getContext('2d', { willReadFrequently:true });
+  octx.fillStyle = '#fff'; octx.fillRect(0,0,size,size);
+  paintStrokes(octx, cx, cy, R, '#000');
+  octx.strokeStyle = '#000'; octx.lineWidth = hair*2;
+  octx.beginPath(); octx.arc(cx,cy,R,0,TAU); octx.stroke();          // outer boundary
+  octx.beginPath(); octx.arc(cx,cy,R*0.055,0,TAU); octx.stroke();    // centre eye
+
+  const src = octx.getImageData(0,0,size,size).data;
+  const N = size*size;
+
+  /* 2 ── label connected non-ink regions */
+  const labels = new Int32Array(N);
+  for (let i=0;i<N;i++){
+    const o = i*4;
+    if (0.299*src[o] + 0.587*src[o+1] + 0.114*src[o+2] < 190) labels[i] = -1;
+  }
+  const stack = new Int32Array(N);
+  const regions = [];
+  for (let seed=0; seed<N; seed++){
+    if (labels[seed] !== 0) continue;
+    const id = regions.length + 1;
+    let sp = 0; stack[sp++] = seed; labels[seed] = id;
+    let count=0, sr=0, rmin=Infinity, rmax=0, edge=false;
+    while (sp > 0){
+      const p = stack[--sp];
+      const y = (p / size) | 0, x = p - y*size;
+      const rr = Math.hypot(x-cx, y-cy);
+      count++; sr += rr;
+      if (rr < rmin) rmin = rr;
+      if (rr > rmax) rmax = rr;
+      if (x===0 || y===0 || x===size-1 || y===size-1) edge = true;
+      if (x>0      && labels[p-1]===0)    { labels[p-1]=id;    stack[sp++]=p-1; }
+      if (x<size-1 && labels[p+1]===0)    { labels[p+1]=id;    stack[sp++]=p+1; }
+      if (y>0      && labels[p-size]===0) { labels[p-size]=id; stack[sp++]=p-size; }
+      if (y<size-1 && labels[p+size]===0) { labels[p+size]=id; stack[sp++]=p+size; }
+    }
+    regions.push({ id, count, meanR: sr/count, rmin, rmax, edge });
+  }
+
+  /* Discard pinholes. Crossing strokes leave 1–2px slivers whose survival
+     depends on rasterisation, so counting them as beds made the bed count —
+     and therefore the whole palette walk — drift between the preview and a
+     high-res export. Real beds are ~1e-2·R², pinholes ~1e-6·R², so anything
+     under 1e-4·R² is noise. Their pixels become gaps and get bled into. */
+  const minArea = R*R*1e-4;
+  const drop = new Uint8Array(regions.length + 1);
+  let anyDropped = false;
+  for (const g of regions) if (!g.edge && g.count < minArea){ g.drop = true; drop[g.id] = 1; anyDropped = true; }
+  if (anyDropped) for (let i=0;i<N;i++){ const l = labels[i]; if (l > 0 && drop[l]) labels[i] = -1; }
+
+  /* 3 ── cluster regions so every symmetric copy shares one flower.
+         The tolerance only has to absorb sub-pixel rasterisation differences
+         between the rotated / mirrored instances of ONE bed — they agree on
+         mean radius to a fraction of a pixel. Keeping it tight matters: a loose
+         tolerance borderline-merges genuinely different bands, and which way
+         that lands changes with resolution, so an export would not match the
+         preview. */
+  const inside = regions.filter(g => !g.edge && !g.drop);
+  inside.sort((a,b) => a.meanR - b.meanR);
+  const clusters = [];
+  for (const g of inside){
+    const la = Math.log(g.count + 1);
+    let hit = null;
+    for (const c of clusters)
+      if (Math.abs(c.meanR - g.meanR) < R*0.005 && Math.abs(c.la - la) < 0.08) { hit = c; break; }
+    if (hit){
+      hit.members.push(g);
+      hit.meanR = (hit.meanR*(hit.members.length-1) + g.meanR) / hit.members.length;
+    } else clusters.push({ meanR:g.meanR, la, members:[g] });
+  }
+  clusters.sort((a,b) => a.meanR - b.meanR);
+
+  return { labels, regions, clusters, cx, cy, R, hair, N, size };
+}
+
+/* Colour assignment must not depend on the output resolution, or an exported
+   PNG would not match the preview it was tuned in: rasterising at 2200px can
+   split or merge a bed that 1000px did not, and since the palette is walked by
+   bed order that would rotate every colour. So the ordering always comes from
+   one canonical analysis, and any other resolution matches its beds onto it. */
+const RES = 1000;
+let canonSig = null, canonKey = '';
+function canonical(seed){
+  const key = JSON.stringify([S.n, S.mirror, S.strokes]);
+  if (canonSig && key === canonKey) return canonSig;
+  const a = seed || analyse(RES);      // the preview already analysed at RES — reuse it
+  canonKey = key;
+  return (canonSig = a.clusters.map(c => ({ mr: c.meanR/a.R, la: c.la - 2*Math.log(a.size) })));
+}
+
+/**
+ * Grow the pookalam at resolution `size`.
+ * Returns the flower disc (transparent outside) + a colour-group count.
+ */
+function render(size){
+  const A = analyse(size);
+  const { labels, regions, clusters, cx, cy, R, hair, N } = A;
+  const sig = canonical(size === RES ? A : null), logS = 2*Math.log(size);
+
+  const pal  = PALETTES[S.pal];
+  const palR = pal.map(hex2rgb);
+  const cidx   = new Int32Array(regions.length + 1);   // region id → 1-based palette index
+  const radial = new Float32Array(regions.length + 1); // 0 = petals lie along the arc, 1 = radial strands
+  const last = sig.length - 1;
+  clusters.forEach(c => {
+    // nearest canonical bed ⇒ this bed gets the colour the preview showed
+    const mr = c.meanR/R, la = c.la - logS;
+    let bi = 0, bd = Infinity;
+    for (let j=0;j<sig.length;j++){
+      const d = Math.abs(sig[j].mr - mr)*4 + Math.abs(sig[j].la - la)*0.5;
+      if (d < bd){ bd = d; bi = j; }
+    }
+    // walk the palette inward from the rim, so entry 0 is always the outer band
+    const pi = (((last - bi + S.shift) % pal.length) + pal.length) % pal.length;
+    c.members.forEach(g => {
+      cidx[g.id] = pi + 1;
+      // how elongated is this bed radially vs along its arc?
+      const span = Math.max(1, g.rmax - g.rmin);
+      const angSpan = g.count / Math.max(1, 0.5*(g.rmax*g.rmax - g.rmin*g.rmin));
+      const arc = Math.max(1, angSpan * g.meanR);
+      radial[g.id] = Math.max(0, Math.min(1, (span/arc - 0.85) / 0.75));
+    });
+  });
+  const rimCol = pal[S.shift % pal.length];
+
+  /* 4 ── grow petals, pixel by pixel */
+  art.width = art.height = size;
+  const xctx = art.getContext('2d');
+  const out = xctx.createImageData(size, size);
+  const D = out.data;
+  const filled = new Uint8Array(N);
+  const gaps = [];                                     // ink pixels, to be bled into
+  const P = S.petal;
+
+  /* Bloom lattices: one for beds that want long marigold strands, one for beds
+     that want packed round blooms. Rows are concentric, and the number of cells
+     per row is fixed per row — if it drifted with radius the cell index would
+     slide and smear the bed into concentric scratches. */
+  const lattice = [0, 1].map(rad => {
+    const L = R * (0.025 + 0.050*rad) * P;             // pitch along the petal
+    const W = R * (0.022 - 0.006*rad) * P;             // pitch across it
+    const wR = rad ? L : W, wT = rad ? W : L;
+    const rows = Math.ceil(R/wR) + 3;
+    const around = new Int32Array(rows), cw = new Float64Array(rows);
+    for (let i=0;i<rows;i++){
+      around[i] = Math.max(6, Math.round(TAU * Math.max((i+0.5)*wR, wT) / wT));
+      cw[i] = TAU / around[i];
+    }
+    return { wR, wT, rows, around, cw };
+  });
+
+  const sec = TAU / S.n, halfSec = sec/2;
+  const jit = R*0.014, amp = R*0.007, flo = Math.max(1.6, R*0.0075);
+
+  for (let y=0, i=0; y<size; y++){
+    const dy = y - cy;
+    for (let x=0; x<size; x++, i++){
+      const id0 = labels[i];
+      if (id0 === -1) { gaps.push(i); continue; }
+      if (!cidx[id0]) continue;                        // outside the disc
+      const dx = x - cx, rr = Math.sqrt(dx*dx + dy*dy);
+      let ang = Math.atan2(dy,dx); if (ang < 0) ang += TAU;
+
+      /* Nudge the colour lookup by a little noise so bed edges are ragged the
+         way hand-laid flowers spill over a line. The noise is keyed on the
+         angle folded into the base wedge, so every copy frays identically. */
+      let id = id0;
+      if (S.tex && rr > 2){
+        let fa = ang % sec; if (S.mirror && fa > halfSec) fa = sec - fa;
+        const ja = hash2((rr/jit)|0, (fa*rr/jit)|0), jb = hash2((rr/jit)|0 ^ 8123, ((fa*rr/jit)|0) + 77);
+        const ur = (ja-0.5)*amp, ut = (jb-0.5)*amp;
+        const px = (x + (dx*ur - dy*ut)/rr) | 0, py = (y + (dy*ur + dx*ut)/rr) | 0;
+        if (px >= 0 && py >= 0 && px < size && py < size){
+          const id2 = labels[py*size + px];
+          if (id2 > 0 && cidx[id2]) id = id2;
+        }
+      }
+      const c = palR[cidx[id] - 1];
+      let k = 1 - 0.09*(rr/R)*(rr/R) + 0.05*Math.exp(-rr/(R*0.22));   // soft dome light
+      let r = c[0], g = c[1], b = c[2];
+
+      if (S.tex){
+        const V = lattice[radial[id] > 0.5 ? 1 : 0];
+        const wR = V.wR, wT = V.wT;
+        const rowF = rr / wR;
+        let row = rowF | 0; if (row > V.rows-2) row = V.rows-2;
+        const su = (rowF - row) < 0.5 ? -1 : 1;
+
+        // nearest jittered bloom centre in the 2×2 cells we lean towards — a
+        // regular grid of cells reads as mosaic, scattered centres read as flowers
+        let best = 1e9, h1 = 0.5, h2 = 0.5;
+        for (let ri=0; ri<2; ri++){
+          const rw = ri ? row + su : row;
+          if (rw < 0 || rw >= V.rows) continue;
+          const cwr = V.cw[rw], arn = V.around[rw];
+          const angr = ang + ((rw & 1) ? cwr*0.5 : 0);   // stagger alternate rows
+          const cf = angr / cwr, c0 = Math.floor(cf);
+          const sv = (cf - c0) < 0.5 ? -1 : 1;
+          for (let ci=0; ci<2; ci++){
+            const cc = ci ? c0 + sv : c0;
+            const kA = ((cc % arn) + arn) % arn;         // seamless where the angle wraps
+            const hA = hash2(rw*2+1, kA*3+7), hB = hash2(rw*7+3, kA*5+11);
+            const nu = rowF - (rw + 0.5 + 0.42*(hA-0.5));
+            const nv = (cf - (cc + 0.5 + 0.42*(hB-0.5))) * cwr * rr / wT;
+            const d = nu*nu + nv*nv;
+            if (d < best){ best = d; h1 = hA; h2 = hB; }
+          }
+        }
+        // blooms vary in size, or a uniform lattice of domes reads as beadwork
+        const t = Math.min(1, best / (0.30*(0.70 + 0.60*h1)));
+        k *= (1.03 - 0.13*t) * (0.86 + 0.28*h1);       // flat-ish bloom + bloom-to-bloom variation
+        if (t > 0.88) k *= 0.86;                       // shadowed gap between blooms
+        if (h2 > 0.88){ r += (255-r)*0.34; g += (255-g)*0.34; b += (255-b)*0.34; }  // pale stray bloom
+        else if (h2 < 0.10) k *= 0.74;                                              // dark stray bloom
+        r *= 1 + 0.07*(h1-0.5); b *= 1 - 0.12*(h1-0.5);   // some blooms warmer, some cooler
+
+        // individual florets inside each bloom — the detail that stops it looking
+        // painted. Scaled off R so it survives at export resolution, phase-shifted
+        // per bloom so no single grid runs across the bed, and given a round
+        // profile so the florets are petals rather than pixels.
+        const fx = x/flo + h1*7.3, fy = y/flo + h2*11.7;
+        const fxi = fx|0, fyi = fy|0;
+        const fh = hash2(fxi, fyi);
+        const ex = fx - fxi - 0.5, ey = fy - fyi - 0.5;
+        k *= (0.90 + 0.20*fh) * (1.04 - 0.15*(ex*ex + ey*ey)*4);
+        if (fh > 0.94){ r += (255-r)*0.22; g += (255-g)*0.22; b += (255-b)*0.22; }
+      }
+
+      const o = i*4;
+      D[o]   = Math.max(0, Math.min(255, r*k));
+      D[o+1] = Math.max(0, Math.min(255, g*k));
+      D[o+2] = Math.max(0, Math.min(255, b*k));
+      D[o+3] = 255;
+      filled[i] = 1;
+    }
+  }
+
+  /* 5 ── bleed the beds into the gaps between them, remembering how deep
+         each gap pixel was, so the seam can be shaded like a real join */
+  const depth = new Uint8Array(N);
+  let front = gaps;
+  for (let pass = 1; pass <= 16 && front.length; pass++){
+    const snap = filled.slice(), next = [];
+    for (const i of front){
+      let n=0, r=0, g=0, b=0;
+      const x = i % size;
+      if (x>0        && snap[i-1])    { const o=(i-1)*4;    r+=D[o]; g+=D[o+1]; b+=D[o+2]; n++; }
+      if (x<size-1   && snap[i+1])    { const o=(i+1)*4;    r+=D[o]; g+=D[o+1]; b+=D[o+2]; n++; }
+      if (i>=size     && snap[i-size]){ const o=(i-size)*4; r+=D[o]; g+=D[o+1]; b+=D[o+2]; n++; }
+      if (i<N-size    && snap[i+size]){ const o=(i+size)*4; r+=D[o]; g+=D[o+1]; b+=D[o+2]; n++; }
+      if (!n){ next.push(i); continue; }
+      const o = i*4;
+      D[o]=r/n; D[o+1]=g/n; D[o+2]=b/n; D[o+3]=255;
+      filled[i] = 1; depth[i] = pass;
+    }
+    front = next;
+  }
+  if (S.outline === 'seam'){
+    for (const i of gaps){
+      if (!depth[i]) continue;
+      const f = 1 - 0.36*Math.min(1, depth[i]/2.2);    // darkest in the middle of the join
+      const o = i*4;
+      D[o]*=f; D[o+1]*=f; D[o+2]*=f;
+    }
+  }
+  xctx.putImageData(out, 0, 0);
+
+  /* 6 ── optional graphic outline instead of a flower seam */
+  const lc = LINES[S.outline];
+  if (lc){
+    xctx.save();
+    xctx.beginPath(); xctx.arc(cx,cy,R,0,TAU); xctx.clip();
+    xctx.globalAlpha = 0.9;
+    paintStrokes(xctx, cx, cy, R, lc, 0.55);
+    xctx.restore();
+    xctx.strokeStyle = lc; xctx.lineWidth = hair*2.2;
+    xctx.beginPath(); xctx.arc(cx,cy,R,0,TAU); xctx.stroke();
+  }
+
+  /* 7 ── ragged flower fringe: hand-laid rims are never a clean circle */
+  if (S.fringe){
+    const cnt = Math.round(size*1.15);
+    for (let k=0;k<cnt;k++){
+      const a = k*TAU/cnt, h = hash2(k*13+1, 7), h2 = hash2(k*29+5, 11);
+      const rr = R*(0.975 + 0.055*h);
+      xctx.fillStyle = rimCol;
+      xctx.globalAlpha = 0.55 + 0.45*h2;
+      xctx.beginPath();
+      xctx.ellipse(cx + Math.cos(a)*rr, cy + Math.sin(a)*rr,
+                   R*0.020*(0.6+0.8*h2), R*0.013*(0.6+0.8*h), a, 0, TAU);
+      xctx.fill();
+    }
+    xctx.globalAlpha = 1;
+  }
+
+  /* 8 ── whole flower heads laid on the rim band, as they are by hand */
+  if (S.dots){
+    const cnt = S.n * 4, rr = R*0.955;
+    const beads = [1,3,5,6];                           // dark / red / purple / orange
+    for (let k=0;k<cnt;k++){
+      const a = A0 + k*TAU/cnt;
+      const col = pal[(beads[k % beads.length] + S.shift) % pal.length];
+      const hi  = pal[(beads[(k+2) % beads.length] + S.shift) % pal.length];
+      flowerHead(xctx, cx + Math.cos(a)*rr, cy + Math.sin(a)*rr, R*0.026, col, hi, k);
+    }
+  }
+
+  /* 9 ── centre rosette */
+  if (S.rosette){
+    const p = i => pal[(i + S.shift) % pal.length];
+    const petals = S.n * 2, pr = R*0.085;
+    for (let k=0;k<petals;k++){
+      const a = A0 + k*TAU/petals;
+      xctx.fillStyle = p(k%2 ? 1 : 3);
+      xctx.beginPath();
+      xctx.ellipse(cx + Math.cos(a)*pr*0.9, cy + Math.sin(a)*pr*0.9, pr*0.55, pr*0.26, a, 0, TAU);
+      xctx.fill();
+    }
+    flowerHead(xctx, cx, cy, R*0.062, p(0), p(2), 1);
+    flowerHead(xctx, cx, cy, R*0.032, p(5), p(2), 4);
+  }
+
+  return { canvas: art, count: sig.length };
+}
+
+/* ---------- the surface it is laid on ---------- */
+let noiseTile = null;
+function noise(){
+  if (noiseTile) return noiseTile;
+  const n = document.createElement('canvas'); n.width = n.height = 160;
+  const c = n.getContext('2d'), im = c.createImageData(160,160);
+  for (let i=0;i<160*160;i++){
+    const v = 196 + 59*hash2(i%160, (i/160)|0), o = i*4;
+    im.data[o] = im.data[o+1] = im.data[o+2] = v; im.data[o+3] = 255;
+  }
+  c.putImageData(im,0,0); return (noiseTile = n);
+}
+
+/** floor + disc, composited with a slight camera squash so it reads as a photo. */
+function compose(size){
+  const { canvas, count } = render(size);
+  scene.width = scene.height = size;
+  const c = scene.getContext('2d');
+  const R = size*0.475, cx = size/2, cy = size/2;
+
+  if (S.bg === 'floor'){
+    const g = c.createRadialGradient(size*0.42,size*0.30,0, cx,cy,size*0.85);
+    g.addColorStop(0,'#ded3c6'); g.addColorStop(0.65,'#cabdae'); g.addColorStop(1,'#ab9c8d');
+    c.fillStyle = g; c.fillRect(0,0,size,size);
+    c.save(); c.globalCompositeOperation = 'multiply'; c.globalAlpha = 0.14;
+    c.drawImage(noise(), 0, 0, size, size); c.restore();
+  } else {
+    const g = c.createRadialGradient(cx,size*0.35,0, cx,cy,size*0.7);
+    g.addColorStop(0,'#191324'); g.addColorStop(1,'#0a0810');
+    c.fillStyle = g; c.fillRect(0,0,size,size);
+  }
+
+  // contact shadow
+  c.save();
+  c.translate(cx, cy + size*0.010); c.scale(1, 0.975);
+  const sh = c.createRadialGradient(0,0,R*0.92, 0,0,R*1.12);
+  sh.addColorStop(0, S.bg==='floor' ? 'rgba(74,52,36,.46)' : 'rgba(0,0,0,.6)');
+  sh.addColorStop(1, 'rgba(0,0,0,0)');
+  c.fillStyle = sh; c.beginPath(); c.arc(0,0,R*1.12,0,TAU); c.fill();
+  c.restore();
+
+  // the disc, very slightly squashed and tilted — no perfect circles in a courtyard
+  c.save();
+  c.translate(cx, cy); c.rotate(-0.016); c.scale(1, 0.972); c.translate(-cx, -cy);
+  c.drawImage(canvas, 0, 0, size, size);
+  c.restore();
+
+  if (S.bg === 'floor'){                                  // lamp glints on the floor
+    for (const [fx,fy,fr] of [[0.075,0.285,0.016],[0.845,0.885,0.014]]){
+      const g2 = c.createRadialGradient(size*fx,size*fy,0, size*fx,size*fy,size*fr);
+      g2.addColorStop(0,'rgba(255,252,240,.95)'); g2.addColorStop(0.35,'rgba(255,246,220,.35)');
+      g2.addColorStop(1,'rgba(255,246,220,0)');
+      c.fillStyle = g2; c.beginPath(); c.arc(size*fx,size*fy,size*fr,0,TAU); c.fill();
+    }
+  }
+  return { canvas: scene, count };
+}
+
+function blit(ctx, size, src){
+  ctx.clearRect(0,0,size,size);
+  ctx.drawImage(src, 0, 0, size, size);
+}
+
+function present(){
+  const { canvas } = compose(RES);
+  blit(actx, fitPane(acv, true).w, canvas);
+}
+
+let timer = null;
+function schedule(){ clearTimeout(timer); timer = setTimeout(present, 90); }
+function refresh(){ drawWedge(); schedule(); }
+
+/* ══════════════════ the opening design ══════════════════
+   A worked example to build on or clear away: centre disc → marigold sunburst
+   → triangle lattice → banded rim. Single ring boundaries only, because a pair
+   of close rings leaves a thin band that reads as a stray stripe. */
+function seed(){
+  const half = wedge(), st = [], w = S.width;
+  const ring = r => st.push({ type:'ring', w, pts:[{ r, a:0 }] });
+  const poly = pts => st.push({ type:'pen', w, pts });
+  [0.12, 0.32, 0.52, 0.60, 0.80, 0.90].forEach(ring);
+  poly([{r:0.32,a:0},      {r:0.52,a:0}]);        // long marigold strands
+  poly([{r:0.32,a:half},   {r:0.52,a:half}]);
+  poly([{r:0.43,a:half/2}, {r:0.52,a:half/2}]);   // shorter strands ⇒ a 2nd colour
+  poly([{r:0.60,a:0},      {r:0.80,a:half}]);     // chevron ⇒ alternating triangles
+  poly([{r:0.80,a:half},   {r:0.90,a:0}]);        // scalloped band
+  S.strokes = st; S.redo.length = 0;
+}
+
+/* ══════════════════ controls ══════════════════ */
+function setTool(name){
+  S.tool = name;
+  for (const b of document.querySelectorAll('[data-tool]'))
+    b.classList.toggle('on', b.dataset.tool === name);
+}
+$('tools').addEventListener('click', e => {
+  const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool);
+});
+
+$('undo').addEventListener('click', () => { if (S.strokes.length){ S.redo.push(S.strokes.pop()); refresh(); } });
+$('clear').addEventListener('click', () => { S.redo = S.strokes.slice().reverse(); S.strokes = []; refresh(); });
+
+/* Colour is the program's job; this only asks it for another take. */
+const PALKEYS = Object.keys(PALETTES);
+let look = 0;
+function recolour(){
+  look++;
+  S.pal   = PALKEYS[look % PALKEYS.length];
+  S.shift = (look * 3) % 8;
+  drawWedge(); schedule();
+}
+$('recolour').addEventListener('click', recolour);
+
+$('save').addEventListener('click', () => {
+  const { canvas } = compose(innerWidth < 700 ? 1600 : 2200);
+  const a = document.createElement('a');
+  a.download = 'pookalam.png';
+  a.href = canvas.toDataURL('image/png');
+  a.click();
+});
+
+addEventListener('keydown', e => {
+  const map = { '1':'pen', '2':'line', '3':'ring' };
+  if (map[e.key]) setTool(map[e.key]);
+  if (e.key === 'u') $('undo').click();
+  if (e.key === 'c') $('clear').click();
+  if (e.key === 'r') recolour();
+  if (e.key === 'e') $('save').click();
+});
+
+let rz = null;
+const relayout = () => { clearTimeout(rz); rz = setTimeout(() => { drawWedge(); present(); }, 120); };
+addEventListener('resize', relayout);
+addEventListener('orientationchange', () => setTimeout(relayout, 250));
+
+/* ---------- boot ---------- */
+seed();
+drawWedge();
+present();
+
+</script>
+</body>
+</html>
